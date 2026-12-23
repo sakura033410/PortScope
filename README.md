@@ -1,10 +1,26 @@
 # PortScope · Windows 串口调试工具
 
-**[下载 PortScope.exe · v2.0.0 测试版 · Windows x64](https://github.com/sakura033410/PortScope/releases/download/v2.0.0/PortScope.exe)** · [发布说明](https://github.com/sakura033410/PortScope/releases/tag/v2.0.0)
+**[下载 PortScope.exe · v2.0.0 正式版 · Windows x64](https://github.com/sakura033410/PortScope/releases/download/v2.0.0/PortScope.exe)** · [发布说明](https://github.com/sakura033410/PortScope/releases/tag/v2.0.0)
 
 PortScope 可以同时调试多个串口，对照查看 HEX 和文本，绘制实时波形，解析 Modbus RTU、AT 和自定义协议。使用 C++、Win32、Direct2D 和 DirectWrite 开发，串口采用 Windows 异步 I/O。
 
 下载后直接双击 `PortScope.exe`，无需安装 Python、Qt 或额外的 C++ 运行库。启动时串口保持关闭，不自动恢复发送任务。
+
+## 界面预览
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/monitor-dark.png">
+  <img src="docs/monitor-light.png" alt="PortScope 收发监视：在 LOOP 虚拟回环中对照查看 TX 和 RX 的十六进制数据与 UTF-8 文本">
+</picture>
+
+<details>
+<summary>查看 Modbus RTU 协议解析界面</summary>
+
+选中响应帧后，右侧显示 CRC 校验结果和寄存器值。图中两个保持寄存器的值分别为 1 和 258。
+
+![Modbus RTU 读保持寄存器示例：请求帧、响应帧和 CRC16 校验结果](docs/modbus-rtu.png)
+
+</details>
 
 ## 窗口与布局
 
