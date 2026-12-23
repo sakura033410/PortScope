@@ -1,0 +1,19 @@
+# Build intermediates and local binaries. Publish the EXE as a release asset.
+/build/
+/dist/
+*.o
+*.exe
+*.pdb
+
+# Local preferences and captures
+sessions*.json
+window.json
+commands.json
+*.log
+*.csv
+*.bin
+*.bmp
+
+# Editor-specific files
+/.vs/
+/.vscode/
