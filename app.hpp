@@ -16,8 +16,21 @@ struct Command {
     bool same(const Command& d)const;
     static Command from(const J&);
 };
+// A driver read is not a message. Keep its timestamp and bytes intact for
+// protocol / plot replay, independently of the monitor's presentation.
+struct ReadBlock:Packet { bool streamStart=false; };
+enum class Split { Auto, Lines, Raw, Idle };
+struct RxRule { const char* id; const char* label; int gapMs; Split kind=Split::Idle; };
+inline constexpr RxRule rxRules[]={
+    {"auto","自动分行",30,Split::Auto},{"lines","按换行符",0,Split::Lines},
+    {"gap5","间隔 5 ms",5},{"gap20","间隔 20 ms",20},
+    {"gap50","间隔 50 ms",50},{"gap100","间隔 100 ms",100},
+    {"raw","原始分块",0,Split::Raw}
+};
 struct Row:Packet {
     string time,decoded;
+    uint64_t offset=0;
+    bool binary=false;
     int key=-1;
     float height=0;
     bool match=true;
@@ -34,6 +47,10 @@ struct Tab {
     Command draft;
     vector<Command> history;
     Bytes carry[2];
+    std::deque<ReadBlock> blocks;
+    bool streamStart=true;
+    int rxMode=0;
+    uint64_t baseOffset=0;
     Log log,held;
     RowRef selected;
     uint64_t rx=0,tx=0,dropped=0;
@@ -47,6 +64,8 @@ struct Tab {
     void init(const string&,const J&);
     void persist(J&);
     void append(SerialEvent&);
+    void display(const ReadBlock&,const ReadBlock* previous,uint64_t offset);
+    void restoreSelection();
     void recode();
     void clear();
     void remember(const Command&);
@@ -72,7 +91,7 @@ struct App final:Canvas {
     bool revealTab=true;
     uint64_t nextTick=0,nextScan=0,nextTimer=0;
     int idle=0;
-    R caption,brand,readArea,entry,sideGrip,txGrip,splitGrip;
+    R caption,brand,readArea,entry,sideGrip,txGrip,splitGrip,rxSelector;
     Grip drag=Grip::None,focusGrip=Grip::None;
     int nudge=0;
     float dragX=0,dragY=0,dragBase=0;

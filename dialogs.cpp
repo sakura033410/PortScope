@@ -10,10 +10,14 @@ static string csvValue(string raw){
 void App::exportLog(){
     auto& s=tab();string content;int n=0;
     if(logFormat==1)content="时间,方向,长度,HEX,文本\r\n";
-    for(auto& p:s.log){
+    if(logFormat==2){
+        for(auto& b:s.blocks){
+            if(logDir&&logDir!=(b.tx?2:1))continue;
+            content.append((const char*)b.bytes.data(),b.bytes.size());++n;
+        }
+    }else for(auto& p:s.log){
         if(logDir&&logDir!=(p->tx?2:1))continue;
         ++n;
-        if(logFormat==2){content.append((const char*)p->bytes.data(),p->bytes.size());continue;}
         string plain;
         for(char ch:p->decoded){
             if(ch=='\n')plain+="\\n";else if(ch=='\r')plain+="\\r";else plain+=ch;
@@ -27,7 +31,7 @@ void App::exportLog(){
     }
     if(!n)throw runtime_error("没有符合条件的记录");
     if(save(s.id+"-"+stamp(nowMs(),2)+vector<string>{".txt",".csv",".bin"}[logFormat],content)){
-        open(Dialog::None);toast("已导出 "+to_string(n)+" 条记录");
+        open(Dialog::None);toast("已导出 "+(logFormat==2?to_string(content.size())+" 字节":to_string(n)+" 条记录"));
     }
 }
 void App::capture(){
@@ -82,7 +86,7 @@ void App::drawSettings(R r){
     }
     if(check({x,y+55,150,23},"紧凑行距",dense))changed();
     if(check({x,y+86,170,23},"收起串口配置栏",collapsed))changed();
-    text({x,y+118,w-84,22},"PortScope 2.0.0   ·   Windows x64",c.mute,12);
+    text({x,y+118,w-84,22},"PortScope 2.0.1   ·   Windows x64",c.mute,12);
     if(button({r.right()-82,y+115,82,28},"开源许可",2))open(Dialog::Licenses);
     if(button({x,r.bottom()-35,129,35},"恢复默认布局",0,true,"还原窗口大小和位置、侧栏、发送区、列宽与行距"))restoreLayout();
     icon({x+6,r.bottom()-35,17,35},"rotate-ccw",c.sub,14);
@@ -184,8 +188,8 @@ void App::drawDialog(){
         break;
     }
     case Dialog::Logs:{
-        text({x,y,w,22},"当前缓存  "+to_string(s.log.size())+" 条 · "+to_string(s.total)+" B",c.text,13,true);
-        block({x,y+31,w,46},"导出当前缓存，不受搜索和暂停影响。缓存上限为 20,000 条或 8 MiB。"+(s.dropped?"已移出 "+to_string(s.dropped)+" 条早期记录。":""),c.mute,12);
+        text({x,y,w,22},"当前缓存  "+to_string(s.log.size())+" 行 · "+to_string(s.total)+" B",c.text,13,true);
+        block({x,y+31,w,46},"TXT、CSV 按监视区分行，BIN 导出原始字节。导出不受搜索和暂停影响。"+string(s.dropped?"早期数据已移出缓存。":"缓存上限为 20,000 块或 8 MiB。"),c.mute,12);
         text({x,y+79,89,35},"格式",c.sub);
         combo({x+96,y+79,w-96,35},{"TXT · 时间和方向、HEX、文本","CSV · 可用表格软件打开","BIN · 原始字节流"},logFormat);
         text({x,y+125,89,35},"方向",c.sub);

@@ -17,7 +17,8 @@ static bool linkButton(App& a,R r,string pic,string label,bool enabled=true,bool
 }
 void App::monitor(R r){
     auto& s=tab();bool small=r.w<746,compact=H<=740,wideMode=W>=1140&&r.w>=746;
-    float toolsH=compact?48:56,x=r.x+(small?10:15),y=r.y+(toolsH-32)/2,bw=small?42:50;
+    bool narrow=r.w<670;
+    float toolsH=compact?48:56,x=r.x+(small?10:15),y=r.y+(toolsH-32)/2,bw=narrow?36:small?42:50;
     fill(r,c.term,11);stroke(r,c.rule,11);
     R seg{x,y,3*bw+8,32};fill(seg,c.top,7);stroke(seg,c.rule,7);
     const char* labels[]={"文本","HEX","对照"};
@@ -28,12 +29,35 @@ void App::monitor(R r){
         if(hot(b)){s.view=i;changed();}
     }
     x=seg.right()+6;
-    if(choose(*this,{x,y+1,90,30},codes,s.decoder))s.recode();
-    x+=small?99:106;line(x,y+7,x,y+25,c.edge);x+=small?8:14;
+    if(choose(*this,{x,y+1,narrow?83.f:90.f,30},codes,s.decoder))s.recode();
+    x+=narrow?88:small?99:106;line(x,y+7,x,y+25,c.edge);x+=narrow?5:small?8:14;
     if(check({x,y,64,32},"时间戳",s.time))changed();
     x+=small?68:78;
     if(check({x,y,78,32},"自动滚动",s.follow)){if(s.follow)s.pause(false);changed();}
     float dx=small?30:35;
+    x+=narrow?81:small?88:94;
+    if(r.w>=808){
+        text({x,y,32,32},"接收",c.faded,12.5);
+        x+=34;
+    }
+    static const auto choices=[]{
+        vector<string> items;
+        for(auto& rule:rxRules)items.push_back(rule.label);
+        return items;
+    }();
+    rxSelector={x,y+1,min(114.f,r.right()-dx*4-26-x),30};
+    if(combo(rxSelector,choices,s.rxMode)){
+        s.recode();changed();
+        if(s.paused)toast("已更新接收分行，继续显示后生效");
+    }
+    if(over(rxSelector)){
+        switch(rxRules[s.rxMode].kind){
+        case Split::Auto:tooltip("接收分行：合并间隔小于 30 ms 的片段，文本遇 CR、LF 或 CRLF 分行");break;
+        case Split::Lines:tooltip("接收分行：仅按 CR、LF 或 CRLF 分行，适合有行尾的慢速文本");break;
+        case Split::Idle:tooltip("接收分行：仅按相邻接收块的时间间隔分行，适合二进制数据");break;
+        case Split::Raw:tooltip("接收分行：每次串口读取单独显示，不合并也不拆分");break;
+        }
+    }
     x=r.right()-dx*4-21;
     if(tool({x,y+2,28,28},"search","搜索  Ctrl + F",true,s.find)){
         s.find=!s.find;s.query.clear();s.filter();if(s.find)focusNext="search";redraw();

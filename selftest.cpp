@@ -63,8 +63,49 @@ int App::selfTest(){
         check(placement.at("normal").size()==4&&!placement.at("maximized").get<bool>(),"Window placement saved");
         switchTo("COM999");tab().cfg.baud=9600;switchTo("LOOP");removeTab("COM999");
         check(active=="LOOP"&&s.cfg.baud==115200&&s.log.empty(),"Port settings isolated");
-
         power();wait([&]{return s.canSend();},"LOOP open");
+
+        // LOOP pairs TX and RX, so it cannot by itself simulate a driver
+        // returning one incoming message over several ReadFile completions.
+        auto inject=[](Tab& port,int64_t ms,Bytes bytes,bool tx=false){
+            SerialEvent e;e.type="data";e.port=port.id;e.ms=ms;e.tx=tx;e.bytes=std::move(bytes);
+            port.append(e);
+        };
+        auto rx=[&](int64_t ms,const string& text){inject(s,ms,Bytes(text.begin(),text.end()));};
+        auto base=nowMs()-2000;
+        string reply="温度: 23.5 ℃\r\n";
+        rx(base,reply.substr(0,2));rx(base+12,reply.substr(2,6));
+        rx(base+24,reply.substr(8,reply.size()-9));rx(base+36,"\n");
+        check(s.log.size()==1&&s.log.front()->decoded==reply&&s.log.front()->ms==base&&
+              s.log.front()->bytes==Bytes(reply.begin(),reply.end())&&s.rx==reply.size(),
+              "Four RX fragments, split UTF-8 and CRLF, one display row");
+        string more="OK\r\nNEXT\n";
+        rx(base+38,more);
+        check(s.log.size()==3&&s.log[1]->decoded=="OK\r\n"&&s.log[2]->decoded=="NEXT\n",
+              "Two messages in a single RX read stay separate");
+        snapshot("rx-joined");
+        auto selectGrouping=[&](const string& id){
+            click(rxSelector.x+16,rxSelector.y+15);
+            if(!menu.active||menu.items.size()!=std::size(rxRules))throw runtime_error("Receive selector");
+            if(id=="raw")snapshot("rx-menu");
+            for(size_t i=0;i<std::size(rxRules);++i)if(id==rxRules[i].id){
+                click(menu.rect.x+20,menu.rect.y+19+30*i);render();
+                if(!menu.active&&s.rxMode==int(i))return;
+                break;
+            }
+            throw runtime_error("Selecting receive mode: "+id);
+        };
+        selectGrouping("raw");
+        auto saved=persisted();Tab reloaded;reloaded.init("LOOP",saved.at("sessions").at("LOOP"));
+        check(s.log.size()==5&&reloaded.rxMode==s.rxMode,"Original reads available and grouping persisted");
+        selectGrouping("auto");
+        check(s.log.size()==3&&s.total==s.rx&&s.rx==reply.size()+more.size(),"Regroup without recounting");
+        open(Dialog::Logs);logFormat=2;logDir=1;exportLog();
+        check(lastFile(L"LOOP-*.bin")==reply+more,"RX binary export preserves original bytes");
+        page(2);
+        check(s.protocol->frameCount()==5,"Protocol replays original reads, not monitor rows");
+        page(0);s.clear();s.rx=0;
+
         capture();
         auto echo=[&](string text,int form=0,int eol=3,string code="UTF-8",string sum="无"){
             auto n=s.log.size();

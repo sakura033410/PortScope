@@ -72,6 +72,8 @@ void Tab::init(const string& port,const J& j){
     }
     view=clamp(j.value("mode",2),0,2);time=j.value("time",true);follow=j.value("follow",true);
     decoder=j.value("decode","UTF-8");if(!in(codes,decoder))decoder="UTF-8";
+    for(size_t i=0;i<std::size(rxRules);++i)
+        if(j.contains("rxGrouping")&&j.at("rxGrouping")==rxRules[i].id)rxMode=int(i);
     period=to_string(j.value("every",1000));
     if(j.contains("draft")&&j.at("draft").is_object())draft=Command::from(j.at("draft"));
     if(j.contains("history"))history=list(j.at("history"));
@@ -80,6 +82,7 @@ void Tab::persist(J& j){
     if(!j.is_object())j=J::object();
     j["config"].update({{"baud",cfg.baud},{"bits",cfg.bits},{"stop",cfg.stop},{"parity",cfg.parity},{"flow",cfg.flow},{"dtr",cfg.dtr},{"rts",cfg.rts},{"auto",cfg.reconnect}});
     j["mode"]=view;j["time"]=time;j["follow"]=follow;j["decode"]=decoder;
+    j["rxGrouping"]=rxRules[rxMode].id;
     try{j["every"]=integer(period,1);}catch(...){}
     j["draft"]=draft.json();j["history"]=packList(history);
     if(plot)j["plot"].update(plot->settings(),true);
@@ -163,9 +166,9 @@ void App::page(int n){
     if(s.protocol)s.protocol->dismiss();
     blur();menu.active=false;focusGrip=Grip::None;
     if(n==1&&!s.plot){
-        auto p=std::make_unique<Plot>();p->init(saved["plot"]);for(auto& row:s.log)p->push(*row);s.plot=std::move(p);
+        auto p=std::make_unique<Plot>();p->init(saved["plot"]);for(auto& block:s.blocks)p->push(block);s.plot=std::move(p);
     }else if(n==2&&!s.protocol){
-        auto p=std::make_unique<Protocol>();p->init(saved["protocol"]);for(auto& row:s.log)p->push(*row);s.protocol=std::move(p);
+        auto p=std::make_unique<Protocol>();p->init(saved["protocol"]);for(auto& block:s.blocks)p->push(block);s.protocol=std::move(p);
     }
     s.page=n;redraw();
 }
@@ -181,25 +184,142 @@ static void match(Row& r,int dir,const string& search){
     }
 }
 void Tab::filter(){for(auto& r:log)match(*r,dir,query);for(auto& r:held)match(*r,dir,query);scroll=0;}
-void Tab::pause(bool on){paused=on;if(on)held=log;else held.clear();}
+void Tab::restoreSelection(){
+    if(!selected||paused)return;
+    auto at=selected->offset;
+    selected.reset();
+    for(auto& row:log)if(row->offset<=at&&at-row->offset<row->bytes.size()){selected=row;break;}
+}
+void Tab::pause(bool on){
+    paused=on;
+    if(on)held=log;
+    else{held.clear();restoreSelection();}
+}
 void Tab::append(SerialEvent& e){
-    auto r=std::make_shared<Row>();r->tx=e.tx;r->ms=e.ms;r->bytes=std::move(e.bytes);r->time=stamp(r->ms);
-    r->decoded=decodeChunk(r->bytes,decoder,carry[e.tx]);match(*r,dir,query);
-    total+=r->bytes.size();(r->tx?tx:rx)+=r->bytes.size();log.push_back(r);
-    if(log.size()>20000||total>8388608){
-        while(log.size()>19000||total>7969177){
-            total-=log.front()->bytes.size();if(!paused&&!follow)scroll=max(0.f,scroll-log.front()->height);log.pop_front();dropped++;
+    if(e.bytes.empty())return;
+    blocks.push_back({{e.ms,e.tx,std::move(e.bytes)},std::exchange(streamStart,false)});
+    const auto& b=blocks.back();
+    (b.tx?tx:rx)+=b.bytes.size();
+    display(b,blocks.size()>1?&blocks[blocks.size()-2]:nullptr,baseOffset+total);
+    total+=b.bytes.size();
+    if(blocks.size()>20000||total>8388608){
+        // Bound the original reads independently of the display rule. Only
+        // eviction, never a change of grouping, may discard captured bytes.
+        while(blocks.size()>1&&(blocks.size()>19000||total>7969177)){
+            total-=blocks.front().bytes.size();baseOffset+=blocks.front().bytes.size();
+            blocks.pop_front();++dropped;
+        }
+        while(!log.empty()&&log.front()->offset<baseOffset){
+            auto& first=log.front();
+            auto cut=baseOffset-first->offset;
+            if(cut<first->bytes.size()){
+                if(paused)first=std::make_shared<Row>(*first);
+                first->bytes.erase(first->bytes.begin(),first->bytes.begin()+cut);
+                first->offset=baseOffset;first->ms=blocks.front().ms;first->time=stamp(first->ms);
+                Bytes pending;
+                first->decoded=decodeChunk(first->bytes,decoder,pending);
+                first->key=-1;match(*first,dir,query);
+                break;
+            }
+            if(!paused&&!follow&&first->match)scroll=max(0.f,scroll-first->height);
+            log.pop_front();
         }
     }
-    if(plot)plot->push(*r);
-    if(protocol)protocol->push(*r);
+    if(plot)plot->push(b);
+    if(protocol)protocol->push(b);
+}
+// Treat control bytes and malformed text as binary. A partial character at
+// the end of a read is not an error: inspect it with a copy of the decoder.
+static bool looksBinary(const Bytes& data,const string& code,Bytes pending){
+    if(code=="ASCII"&&std::any_of(data.begin(),data.end(),[](uint8_t b){return b>=128;}))return true;
+    auto text=decodeChunk(data,code,pending);
+    if(text.find("\xef\xbf\xbd")!=string::npos)return true;
+    for(unsigned char ch:text)if((ch<32&&ch!='\r'&&ch!='\n'&&ch!='\t')||ch==127)return true;
+    return false;
+}
+void Tab::display(const ReadBlock& b,const ReadBlock* previous,uint64_t offset){
+    const auto& rule=rxRules[rxMode];
+    if(b.streamStart)for(auto& c:carry)c.clear();
+    // Compare adjacent arrivals, not the timestamp of the first fragment or
+    // the UI timer. An intervening TX must remain in its original position.
+    bool join=!b.streamStart&&!b.tx&&previous&&!previous->tx&&rule.kind!=Split::Raw;
+    if(join&&rule.gapMs){
+        auto gap=b.ms-previous->ms;
+        join=gap>=0&&gap<rule.gapMs;
+    }
+    bool binary=!b.tx&&rule.kind==Split::Auto&&
+                ((join&&log.back()->binary)||looksBinary(b.bytes,decoder,carry[0]));
+    bool lineMode=!b.tx&&(rule.kind==Split::Lines||(rule.kind==Split::Auto&&!binary));
+    int last=join&&!log.back()->decoded.empty()?log.back()->decoded.back():-1;
+    if(binary&&join&&!log.back()->binary&&(last=='\n'||last=='\r'))join=false;
+    auto writableTail=[&]{
+        if(paused&&!held.empty()&&held.back()==log.back())log.back()=std::make_shared<Row>(*log.back());
+    };
+    // After CR, a trailing 0A may start LF (0A 00) or another character
+    // such as 上 (0A 4E). Reconsider that byte once its high byte arrives.
+    Bytes aligned;
+    if(lineMode&&join&&decoder=="UTF-16LE"&&last=='\r'&&carry[0].size()==1){
+        writableTail();
+        auto& r=*log.back();
+        aligned.swap(carry[0]);aligned.insert(aligned.end(),b.bytes.begin(),b.bytes.end());
+        r.bytes.pop_back();--offset;r.key=-1;match(r,dir,query);
+    }
+    const auto& bytes=aligned.empty()?b.bytes:aligned;
+
+    // Show incomplete data immediately. Later reads extend only the live
+    // tail, never a frozen snapshot, and never change its first timestamp.
+    size_t begin=0;
+    auto emit=[&](size_t end){
+        if(end==begin)return;
+        Bytes part(bytes.begin()+begin,bytes.begin()+end);
+        if(!join||log.back()->bytes.size()+part.size()>32768){
+            auto r=std::make_shared<Row>();
+            r->ms=begin==0&&!aligned.empty()?previous->ms:b.ms;
+            r->tx=b.tx;r->time=stamp(r->ms);r->offset=offset+begin;
+            log.push_back(std::move(r));
+            if(log.size()>20000){
+                if(!paused&&!follow&&log.front()->match)scroll=max(0.f,scroll-log.front()->height);
+                log.pop_front();
+            }
+        }else writableTail();
+        auto& r=*log.back();
+        r.binary=binary;r.key=-1;
+        r.decoded+=decodeChunk(part,decoder,carry[b.tx]);
+        if(r.bytes.empty())r.bytes=std::move(part);
+        else r.bytes.insert(r.bytes.end(),part.begin(),part.end());
+        match(r,dir,query);
+        begin=end;
+    };
+    if(lineMode){
+        // Split *before* the next unit so CR LF is one terminator even if
+        // the driver separates CR from LF or splits a UTF-16LE code unit.
+        size_t step=decoder=="UTF-16LE"?2:1,i=0;
+        if(step==2&&carry[0].size()%2){
+            last=bytes[0]?-1:carry[0].back();
+            i=1;
+        }
+        for(;i<bytes.size();i+=step){
+            int ch=step==2&&i+1<bytes.size()&&bytes[i+1]?-1:bytes[i];
+            if(last=='\n'||(last=='\r'&&ch!='\n')){
+                emit(i);join=false;
+            }
+            last=ch;
+        }
+    }
+    emit(bytes.size());
 }
 void Tab::recode(){
     for(auto& a:carry)a.clear();
-    for(auto& r:log){r->decoded=decodeChunk(r->bytes,decoder,carry[r->tx]);r->key=-1;}
-    filter();
+    log.clear();scroll=0;
+    uint64_t offset=baseOffset;
+    const ReadBlock* previous=nullptr;
+    for(const auto& b:blocks){
+        display(b,previous,offset);previous=&b;offset+=b.bytes.size();
+    }
+    restoreSelection();
 }
 void Tab::clear(){
+    blocks.clear();baseOffset=0;streamStart=true;
     log.clear();held.clear();paused=false;selected.reset();total=dropped=0;scroll=0;
     for(auto& a:carry)a.clear();if(plot)plot->clear();if(protocol)protocol->clear();
 }
@@ -228,7 +348,7 @@ void App::poll(size_t limit){
             else if(e.type=="pins")s.pins=e;
             else if(e.type=="state"){
                 if(e.state=="waiting"||s.state=="waiting"||(e.state=="closed"&&s.state!="closed"))toast(s.id+" · "+e.message,e.state!="open");
-                s.state=e.state;
+                s.state=e.state;s.streamStart=true;
                 if(e.state=="open"){s.started=nowMs();for(auto& a:s.carry)a.clear();}
                 else{s.running=false;s.jobType.clear();s.pins={};}
             }else if(e.type=="job"){
